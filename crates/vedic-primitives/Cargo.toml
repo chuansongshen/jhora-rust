@@ -1,0 +1,18 @@
+[package]
+name = "vedic-primitives"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Clean-room Rust implementation of third-party Vedic astrology primitives used by jhora_replication"
+
+[features]
+default = ["backend-open"]
+backend-open = ["ephemeris/backend-open"]
+backend-swe = ["ephemeris/backend-swe"]
+
+[dependencies]
+chrono.workspace = true
+ephemeris = { path = "../ephemeris", default-features = false }
+serde.workspace = true
+thiserror.workspace = true

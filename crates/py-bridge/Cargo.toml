@@ -1,0 +1,31 @@
+[package]
+name = "jhora-py-bridge"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.83"
+license.workspace = true
+description = "PyO3 bridge exposing Rust ephemeris, vedic-primitives, and jhora-core to existing Python test suite"
+
+[lib]
+name = "jhora_py_bridge"
+crate-type = ["cdylib"]
+
+[features]
+default = ["backend-open"]
+backend-open = [
+    "ephemeris/backend-open",
+    "vedic-primitives/backend-open",
+    "jhora-core/backend-open",
+]
+backend-swe = [
+    "ephemeris/backend-swe",
+    "vedic-primitives/backend-swe",
+    "jhora-core/backend-swe",
+]
+
+[dependencies]
+ephemeris = { path = "../ephemeris", default-features = false }
+jhora-core = { path = "../jhora-core", default-features = false }
+pyo3.workspace = true
+serde_json.workspace = true
+vedic-primitives = { path = "../vedic-primitives", default-features = false }

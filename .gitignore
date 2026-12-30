@@ -1,0 +1,13 @@
+/target/
+/vendor/
+/data/*.bsp
+/data/*.bsp.tmp
+/ephe/
+/tmp/
+python/**/*.so
+python/**/*.dylib
+python/**/*.pyd
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.DS_Store

@@ -1,0 +1,17 @@
+[package]
+name = "ephemeris"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "License-free pure-Rust astronomical ephemeris engine (NASA Public Domain DE431 SPK) with optional Swiss Ephemeris reference feature"
+
+[features]
+default = ["backend-open"]
+backend-open = []
+backend-swe = ["dep:swe-sys", "dep:libc"]
+
+[dependencies]
+libc = { workspace = true, optional = true }
+swe-sys = { path = "../swe-sys", optional = true }
+thiserror.workspace = true

@@ -1,0 +1,21 @@
+[package]
+name = "jhora-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Full pure-Rust replication of jhora_replication (JHora 8.0 natal charts, vargas, shadbala, bhava bala, and 12 dasha systems)"
+
+[features]
+default = ["backend-open"]
+backend-open = ["ephemeris/backend-open", "vedic-primitives/backend-open"]
+backend-swe = ["ephemeris/backend-swe", "vedic-primitives/backend-swe"]
+
+[dependencies]
+chrono.workspace = true
+chrono-tz.workspace = true
+ephemeris = { path = "../ephemeris", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+vedic-primitives = { path = "../vedic-primitives", default-features = false }
