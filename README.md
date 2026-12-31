@@ -19,7 +19,7 @@ cd jhora-rust
 # 1. Slice and verify the public-domain NASA JPL DE431 ephemeris (1800–2200, ~29.5 MB)
 python3 scripts/install_de431_bsp.py
 
-# 2. Run pure-Rust unit, integration, and C ABI tests (39/39 pass)
+# 2. Run pure-Rust unit, integration, and C ABI tests (59/59 pass)
 cargo test --locked
 
 # 3. Verify default core, mobile FFI, and bridge dependency trees exclude swe-sys
@@ -104,6 +104,7 @@ Output:
 
 - **Thread safety**: `jhora-core` serializes chart runs via `ENGINE_LOCK` so concurrent calls with different profiles, ayanamsa overrides, or compatibility modes never leak global ephemeris state.
 - **Custom INI files**: call `jhora_core::generate_chart(&birth, Some(Path::new("path/to/jhora.ini")))` or pass custom INI text to `generate_chart_with_ini_str`.
+- **Extended natal analysis and transits**. Under `chart["vedic"]`, read `bhava_houses`, `planet_motions`, `graha_drishti`, `combustion`, `planetary_war`, `planetary_war_jhora`, `dignity`, `vargottama`, and `karakamsha`. Enabling `include_extended_metrics` adds `vimsottari_pd`, `extended_dasa.chara`, and `extended_dasa.chara_kn_rao`. Call `jhora_core::compute_transit_report_with_ini_str(&query, None)` for transits.
 
 ### 2. Cross-Platform C ABI (`ffi-mobile`)
 
@@ -129,7 +130,7 @@ char *resp = jhora_ffi_generate_chart_with_ini_json(
 jhora_ffi_free_string(resp);
 ```
 
-Exported C symbols: `jhora_ffi_core_version`, `jhora_ffi_swisseph_version`, `jhora_ffi_set_bsp_path`, `jhora_ffi_set_ephe_path`, `jhora_ffi_generate_chart_json`, `jhora_ffi_generate_chart_with_ini_json`, and `jhora_ffi_free_string`.
+Exported C symbols: `jhora_ffi_core_version`, `jhora_ffi_swisseph_version`, `jhora_ffi_set_bsp_path`, `jhora_ffi_set_ephe_path`, `jhora_ffi_generate_chart_json`, `jhora_ffi_generate_chart_with_ini_json`, `jhora_ffi_compute_transit_json`, `jhora_ffi_compute_transit_with_ini_json`, and `jhora_ffi_free_string`.
 
 ## Backends and Ephemeris
 
@@ -170,7 +171,7 @@ The low-level house API supports `P/W/E/A/V/O`. Unsupported house systems, polar
 | --- | --- | --- |
 | [`ephemeris`](crates/ephemeris/src/lib.rs) | Core ephemeris | Thread-safe engine exposing 24 Swiss Ephemeris-compatible functions (including `get_ayanamsa_ex`) plus Rust helpers (`set_bsp_path`, `active_bsp_path`, `validate_required_de431_files`) |
 | [`vedic-primitives`](crates/vedic-primitives/src/lib.rs) | Astrological primitives | Clean-room Vedic astrology primitives replacing `PyJHora` across 8 modules |
-| [`jhora-core`](crates/jhora-core/src/lib.rs) | Chart engine | Full Rust port of all 11 `jhora_replication` modules and postprocessing pipeline with exact JSON schema parity |
+| [`jhora-core`](crates/jhora-core/src/lib.rs) | Chart engine | Full Rust port of all 11 `jhora_replication` modules and postprocessing pipeline (preserving JSON schema parity), plus extended natal analysis, Vimshottari PD, Chara Dasha, and planetary transit modules |
 | [`ffi-mobile`](crates/ffi-mobile/src/lib.rs) | Cross-platform C ABI | Panic-safe (`catch_unwind`) C ABI / JSON export layer (`rlib`, `staticlib`, `cdylib`) and [`jhora_ffi.h`](crates/ffi-mobile/include/jhora_ffi.h) |
 | [`jhora-py-bridge`](crates/py-bridge/src/lib.rs) | Optional Python bridge | PyO3 extension exposing `ephemeris`, `vedic-primitives`, and `jhora-core` to Python |
 | [`swe-sys`](crates/swe-sys/src/lib.rs) | Optional dev reference | Raw FFI bindings to Swiss Ephemeris 2.10.03 C sources, excluded from default builds |
@@ -186,7 +187,13 @@ The low-level house API supports `P/W/E/A/V/O`. Unsupported house systems, polar
 - **`varga`**: 23 divisional charts (D2–D150) with INI variant mapping, Chandra Kala Nadi non-uniform D150 (150 exact rational thresholds with A/B group rules), 4 Vimsopaka sets, and beneficial division counts.
 - **`aux_markers`**: Degree-based and sign-based Bhava Arudhas (AL, A2–A11, UL with midpoint exceptions and co-lord tiebreakers) plus SL, BB, and PP.
 - **`bala`**: 7-planet Shadbala with 6-fold breakup corrections, Ishta/Kashta Phala, Ashtakavarga Pindas (Trikona/Ekadhipatya reductions), and 12-house Bhava Bala.
-- **`dasa_ext`**: Vimsottari (second-level maha timestamps and sidereal solar-year calibration), Ashtottari, and 10 extended dasha systems (Lagna Kendradi, Drig, Shoola, Niryana Shoola, Yogini, Vimsottari Tribhagi, Moola, Kalachakra, Narayana, Sudasa) with true solar-return root finding.
+- **`dasa_ext`**: Vimsottari (second-level maha timestamps, sidereal solar-year calibration, and third-level periods), Ashtottari, and extended dasha systems (Lagna Kendradi, Drig, Shoola, Niryana Shoola, Yogini, Vimsottari Tribhagi, Moola, Kalachakra, Narayana, Sudasa, plus two variants of D1 Chara Dasha) with true solar-return root finding.
+  - The 729 `vimsottari_pd` periods share local time boundaries with their parent periods. Dates come from the rounded timestamps.
+  - `chara` covers two Parasara cycles with 24 main periods and 288 subperiods. The two durations for each sign sum to 12 years, including zero-year periods. `CharaDasaExaltationException` controls exaltation and debilitation adjustments. `chara_kn_rao` covers one cycle with 12 main periods and 144 subperiods, without this adjustment.
+- **`analysis`** provides equal-house placements, motion and speed, whole-sign aspects, continuous aspect strength for all nine bodies, nine D1 and six divisional dignity tiers, Vargottama, and Karakamsha.
+  - In `combustion`, `is_combust` uses planet-specific direct and retrograde orbs. `is_combust_jhora` models the five-planet JHora table with a solar separation below 6°. Enabling `CombustionSpecialRuleVenusMercury` exempts retrograde Mercury and direct Venus.
+  - `planetary_war` lists pairs among the five planets. Within 1°, the default favors the planet ahead in longitude along the shorter arc, using Shadbala for near ties. `planetary_war_jhora` aggregates `wins` and `loses` independently for each of the nine bodies. Both can be true.
+- **`transit`**: Transit snapshot (`snapshot`), adaptive-step + bisection sign ingresses (`ingresses`, including retrograde loops), Sade Sati (sign-based and `±45°` degree-based), and Jupiter–Saturn Double Transit windows (`double_transit`).
 - **`postprocess` / `engine`**: Thread-safe `generate_chart` pipeline matching the Python JSON schema and `__applied_flags` contract.
 
 </details>
@@ -236,7 +243,8 @@ The [`cases/`](cases/) directory preserves all **103** JHora 8.0.0.0 reference e
 
 ### 4. Automated Test Suite Summary
 
-- **Standalone Rust suite (`jhora-rust`)**: `backend-open` **39/39** passed; `--no-default-features --features backend-swe` **34/34** passed; `--features backend-swe` (both backends) **41/41** passed.
+- **Standalone Rust suite (`jhora-rust`)**: `backend-open` **59/59** passed; `--no-default-features --features backend-swe` **54/54** passed; `--features backend-swe` (both backends) **61/61** passed.
+  - All 15 [extended algorithm tests](crates/jhora-core/tests/extended_algorithms.rs) passed. Retrograde marks match 873 records across 97 bundled exports. Additional [JHora 8 reference data](crates/jhora-core/tests/fixtures/jhora8) cover D1 aspects, combustion, war, both Chara variants, third-level Vimsottari periods, and selected sign ingresses.
 - **Upstream [`jhora_replication`](https://github.com/chuansongshen/jhora_replication) suite via PyO3 bridge**:
   - Formal acceptance & precision checks: **3,469/3,469** passed on both `backend-open` and `backend-swe`.
   - Full Python suite: Python baseline **3,860/3,860**; both Rust backends **3,859/3,860**. The single failure (`test_arudha_node_flags_are_forwarded_from_config`) monkeypatches an internal Python helper bypassed by Rust full-chart execution; toggling `NodesInArudhas` and `HousesFromNodesReversed` on `A6` and `A3` is verified directly in [`integration_cases.rs`](crates/jhora-core/tests/integration_cases.rs).
@@ -246,7 +254,8 @@ The [`cases/`](cases/) directory preserves all **103** JHora 8.0.0.0 reference e
 
 - **Mobile SDK packaging pending target toolchains**: `ffi-mobile` ships a ready-to-link C ABI (`staticlib` / `cdylib`) and [`jhora_ffi.h`](crates/ffi-mobile/include/jhora_ffi.h); Android `.aar`/Kotlin, iOS `XCFramework`/Swift, and HarmonyOS `.har`/ArkTS NAPI packaging and on-device verification remain to be run on hosts with target SDKs installed.
 - **Precision scope**: The JHora 8 parity results above apply to `JHORA_8` with pinned DE431. Segment parameters cover `1800–2399`; outside that range or at a clipped BSP boundary with an incomplete segment, the engine evaluates the raw SPK record without extrapolating. Display-level parity is unverified in those cases and in `MODERN`, and only dates were checked for non-Vimsottari dashas and subperiods.
-- **Default time window and bodies**: `de431_1800_2200.bsp` spans 1800–2200 for the 8 Vedic body segments (omitting Uranus, Neptune, and Pluto).
+- **Default time window and bodies**: `de431_1800_2200.bsp` spans 1800–2200 for the 8 Vedic body segments (omitting Uranus, Neptune, and Pluto); transit, ingress, and Sade Sati queries are bounded by the active `.bsp` coverage window.
+- **Extended verification scope**. D1 Chara checks cover main period start dates and durations and selected subperiods. The 27 sampled Vimsottari third-level periods matched both boundary dates with time differences of at most one second. JHora reports war results by body. Shadbala tiebreaks, dignity tiers, Double Transit, and Sade Sati windows have rule or ephemeris checks only, pending independent JHora tables.
 
 ## Validation
 
@@ -294,7 +303,7 @@ To compare against Swiss via the Python bridge, rebuild with `python3 scripts/bu
 | Config, stars & reference cases | [Default INI](config/jhora.ini) · [Custom star catalog](data/sefstars.txt) · [103 JHora 8.0 exports](cases/) (`case1`–`20`, `待验收/` 27 sets, `第二轮/` & `第三轮/` 56 sets) · [Round 2 table](docs/JHora第二轮录入表.csv) · [Round 3 table](docs/JHora第三轮录入表.csv) |
 | Pure-Rust ephemeris (`ephemeris`) | [lib.rs](crates/ephemeris/src/lib.rs) · [spk.rs](crates/ephemeris/src/open/spk.rs) · [jhora8.rs](crates/ephemeris/src/open/spk/jhora8.rs) · [precession.rs](crates/ephemeris/src/open/precession.rs) · [nutation.rs](crates/ephemeris/src/open/nutation.rs) · [deltat.rs](crates/ephemeris/src/open/deltat.rs) · [stars.rs](crates/ephemeris/src/open/stars.rs) · [engine.rs](crates/ephemeris/src/open/engine.rs) · [golden_vs_swe.rs](crates/ephemeris/tests/golden_vs_swe.rs) · [jhora8_vs_swe.rs](crates/ephemeris/tests/jhora8_vs_swe.rs) |
 | Vedic primitives (`vedic-primitives`) | [lib.rs](crates/vedic-primitives/src/lib.rs) · [drik.rs](crates/vedic-primitives/src/drik.rs) · [charts.rs](crates/vedic-primitives/src/charts.rs) · [house.rs](crates/vedic-primitives/src/house.rs) · [ashtakavarga.rs](crates/vedic-primitives/src/ashtakavarga.rs) · [strength.rs](crates/vedic-primitives/src/strength.rs) · [dasha.rs](crates/vedic-primitives/src/dasha.rs) |
-| JHora 8 engine (`jhora-core`) | [lib.rs](crates/jhora-core/src/lib.rs) · [engine.rs](crates/jhora-core/src/engine.rs) · [config.rs](crates/jhora-core/src/config.rs) · [datetime.rs](crates/jhora-core/src/datetime.rs) · [ephemeris_compat.rs](crates/jhora-core/src/ephemeris_compat.rs) · [varga.rs](crates/jhora-core/src/varga.rs) · [bala.rs](crates/jhora-core/src/bala.rs) · [dasa_ext.rs](crates/jhora-core/src/dasa_ext.rs) · [planet_states.rs](crates/jhora-core/src/planet_states.rs) · [aux_markers.rs](crates/jhora-core/src/aux_markers.rs) · [panchanga.rs](crates/jhora-core/src/panchanga.rs) · [postprocess.rs](crates/jhora-core/src/postprocess.rs) · [integration_cases.rs](crates/jhora-core/tests/integration_cases.rs) |
+| JHora 8 engine (`jhora-core`) | [lib.rs](crates/jhora-core/src/lib.rs) · [engine.rs](crates/jhora-core/src/engine.rs) · [config.rs](crates/jhora-core/src/config.rs) · [datetime.rs](crates/jhora-core/src/datetime.rs) · [ephemeris_compat.rs](crates/jhora-core/src/ephemeris_compat.rs) · [varga.rs](crates/jhora-core/src/varga.rs) · [bala.rs](crates/jhora-core/src/bala.rs) · [dasa_ext.rs](crates/jhora-core/src/dasa_ext.rs) · [planet_states.rs](crates/jhora-core/src/planet_states.rs) · [aux_markers.rs](crates/jhora-core/src/aux_markers.rs) · [panchanga.rs](crates/jhora-core/src/panchanga.rs) · [analysis.rs](crates/jhora-core/src/analysis.rs) · [transit.rs](crates/jhora-core/src/transit.rs) · [postprocess.rs](crates/jhora-core/src/postprocess.rs) · [integration_cases.rs](crates/jhora-core/tests/integration_cases.rs) · [extended_algorithms.rs](crates/jhora-core/tests/extended_algorithms.rs) |
 | FFI & Python bridge | [ffi-mobile](crates/ffi-mobile/src/lib.rs) · [jhora_ffi.h](crates/ffi-mobile/include/jhora_ffi.h) · [py-bridge](crates/py-bridge/src/lib.rs) · [jhora_rust_compat](python/jhora_rust_compat/__init__.py) · [swe-sys](crates/swe-sys/src/lib.rs) |
 | Scripts | [install_de431_bsp.py](scripts/install_de431_bsp.py) · [install_swisseph_src.py](scripts/install_swisseph_src.py) · [build_py_bridge.py](scripts/build_py_bridge.py) · [run_python_tests_on_rust.py](scripts/run_python_tests_on_rust.py) |
 

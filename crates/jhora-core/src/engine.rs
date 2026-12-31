@@ -16,6 +16,11 @@ use vedic_primitives::constants::{
 };
 use vedic_primitives::drik;
 
+use crate::analysis::{
+    compute_bhava_houses, compute_combustion, compute_dignities, compute_graha_drishti,
+    compute_karakamsha, compute_planet_motions, compute_vargottama, planetary_war_tables,
+    CombustionConfig, PlanetaryWarConfig,
+};
 use crate::aux_markers::{arudha_signs, compute_aux_markers, merge_markers_into_longitudes};
 use crate::bala::{
     compute_bhava_bala, compute_jhora_shadbala, compute_pindas, display_cheshta, hora_lord,
@@ -24,7 +29,7 @@ use crate::bala::{
 use crate::config::{load_config, parse_config_str, ConfigResult, ConfigValue, HouseTypeWanted};
 use crate::dasa_ext::{
     compute_extended_dasas, dasha_year_settings, jhora_year_definition, local_timestamp,
-    lunar_periods, NAKSHATRA_ABBR,
+    lunar_periods, vimsottari_periods, NAKSHATRA_ABBR,
 };
 use crate::datetime::{validate_birth_data, BirthData, FlexBool, ValidatedBirth};
 use crate::ephemeris_compat::{
@@ -39,7 +44,7 @@ use crate::varga::{compute_vargas, compute_vimsopaka, nadyamsa, varnada_sign, SI
 /// 全局排盘互斥锁：确保多线程并发调用 `generate_chart` 时不会互相覆盖进程级星历/岁差/ΔT 状态。
 static ENGINE_LOCK: Mutex<()> = Mutex::new(());
 
-fn lock_engine() -> MutexGuard<'static, ()> {
+pub(crate) fn lock_engine() -> MutexGuard<'static, ()> {
     ENGINE_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -393,20 +398,34 @@ fn build_core_chart(validated: &ValidatedBirth, cfg: &ConfigResult) -> Result<Ma
     let asc_sign = ((full_ascendant / 30.0).floor() as usize) % 12;
     let asc_longitude = full_ascendant.rem_euclid(30.0);
     let mut planet_longitudes: BTreeMap<String, f64> = BTreeMap::new();
+    let mut planet_states_6d: BTreeMap<String, [f64; 6]> = BTreeMap::new();
     planet_longitudes.insert("Lagna".to_string(), (asc_sign as f64) * 30.0 + asc_longitude);
 
     for (swe_id, pid) in drik::planet_list() {
         if pid != KETU_ID && pid < PLANETS.len() {
-            let lon = drik::sidereal_longitude(jd_utc, swe_id)?;
-            planet_longitudes.insert(PLANETS[pid].to_string(), lon);
+            let st = drik::sidereal_state(jd_utc, swe_id)?;
+            planet_longitudes.insert(PLANETS[pid].to_string(), st[0]);
+            planet_states_6d.insert(PLANETS[pid].to_string(), st);
         }
     }
     if let Some(&rahu) = planet_longitudes.get("Rahu") {
-        planet_longitudes.insert("Ketu".to_string(), (rahu + 180.0).rem_euclid(360.0));
+        let ketu_lon = (rahu + 180.0).rem_euclid(360.0);
+        planet_longitudes.insert("Ketu".to_string(), ketu_lon);
+        if let Some(&rahu_st) = planet_states_6d.get("Rahu") {
+            planet_states_6d.insert(
+                "Ketu".to_string(),
+                [ketu_lon, -rahu_st[1], rahu_st[2], rahu_st[3], -rahu_st[4], rahu_st[5]],
+            );
+        }
     }
 
     if jhora8 && ephemeris_metadata.moon_backend == "SWIEPH" {
         align_jhora8_lunar_positions(jd_utc, ayanamsa_at_birth, &mut planet_longitudes, true_nodes)?;
+        for name in ["Moon", "Rahu", "Ketu"] {
+            if let (Some(&lon), Some(st)) = (planet_longitudes.get(name), planet_states_6d.get_mut(name)) {
+                st[0] = lon;
+            }
+        }
     }
 
     // 昼夜区间与日出日落
@@ -665,13 +684,13 @@ fn build_core_chart(validated: &ValidatedBirth, cfg: &ConfigResult) -> Result<Ma
     }
 
     let year_settings = dasha_year_settings(cfg, jd, &place, jhora8, force_traditional)?;
-    let (vimsottari_rows, maha_rows) = lunar_periods(
+    let vimsottari = vimsottari_periods(
         moon_lon,
-        "vimsottari",
         Some(year_id),
         jd,
         place.timezone,
         &year_settings,
+        validated.include_extended_metrics,
     )
     .map_err(|e| CoreError::Calculation(format!("vimsottari: {e}")))?;
     let (ashtottari_rows, _) = lunar_periods(
@@ -859,16 +878,50 @@ fn build_core_chart(validated: &ValidatedBirth, cfg: &ConfigResult) -> Result<Ma
         cfg.get_bool_option("UseCompundRelationshipInAvasthas", false),
     );
 
+    // 新增本命分析字段（增量输出，不影响既有 JHora 8 验收字段）
+    let bhava_houses = compute_bhava_houses(full_ascendant, &planet_longitudes, house_cusps_in_middle);
+    let planet_motions = compute_planet_motions(&planet_states_6d);
+    let graha_drishti = compute_graha_drishti(&planet_longitudes);
+    let combustion_cfg = CombustionConfig {
+        jhora_special_rule_venus_mercury: cfg
+            .get_bool_option("CombustionSpecialRuleVenusMercury", true),
+        ..CombustionConfig::default()
+    };
+    let combustion = compute_combustion(&planet_longitudes, &planet_motions, &combustion_cfg);
+    let (planetary_war, planetary_war_jhora) = planetary_war_tables(
+        &planet_longitudes,
+        &planet_motions,
+        &shadbala_result,
+        &PlanetaryWarConfig::default(),
+    );
+    let dignity_result = compute_dignities(&planet_longitudes, &vargas);
+    let vargottama = compute_vargottama(&planet_longitudes, &vargas);
+    let karakamsha = compute_karakamsha(&chara, &planet_longitudes, &vargas);
+
     let mut pj = Map::new();
     pj.insert("planet_longitudes".into(), json!(planet_longitudes));
     pj.insert("body_details".into(), json!(body_details));
     pj.insert("chara_karakas".into(), json!(chara));
     pj.insert("nadyamsa".into(), json!(nadi));
-    pj.insert("vimsottari_maha".into(), json!(maha_rows));
+    pj.insert("vimsottari_maha".into(), json!(vimsottari.maha));
     pj.insert("solar_events".into(), json!(solar_events));
     pj.insert("planet_states".into(), json!(states));
+    pj.insert("bhava_houses".into(), json!(bhava_houses));
+    pj.insert("planet_motions".into(), json!(planet_motions));
+    pj.insert("graha_drishti".into(), json!(graha_drishti));
+    pj.insert("combustion".into(), json!(combustion));
+    pj.insert("planetary_war".into(), json!(planetary_war));
+    pj.insert("planetary_war_jhora".into(), json!(planetary_war_jhora));
+    pj.insert("dignity".into(), json!(dignity_result));
+    pj.insert("vargottama".into(), json!(vargottama));
+    if let Some(km) = karakamsha {
+        pj.insert("karakamsha".into(), json!(km));
+    }
+    if validated.include_extended_metrics {
+        pj.insert("vimsottari_pd".into(), json!(vimsottari.pd));
+    }
     pj.insert("vargas".into(), json!(vargas));
-    pj.insert("vimsottari".into(), json!(vimsottari_rows));
+    pj.insert("vimsottari".into(), json!(vimsottari.antara));
     pj.insert("ashtottari".into(), json!(ashtottari_rows));
     pj.insert("ashtakavarga".into(), ashtakavarga_result);
     pj.insert("panchanga".into(), json!(panchanga_result));
@@ -897,6 +950,7 @@ fn assemble_final_chart(pj_result: Map<String, Value>, cfg: &ConfigResult) -> Va
         "planet_longitudes",
         "body_details",
         "vimsottari",
+        "vimsottari_pd",
         "ashtottari",
         "ashtakavarga",
         "chara_karakas",
@@ -904,6 +958,15 @@ fn assemble_final_chart(pj_result: Map<String, Value>, cfg: &ConfigResult) -> Va
         "solar_events",
         "vimsottari_maha",
         "planet_states",
+        "bhava_houses",
+        "planet_motions",
+        "graha_drishti",
+        "combustion",
+        "planetary_war",
+        "planetary_war_jhora",
+        "dignity",
+        "vargottama",
+        "karakamsha",
         "shadbala",
         "vimsopaka",
         "extra_dasa",

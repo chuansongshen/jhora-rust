@@ -19,7 +19,7 @@ cd jhora-rust
 # 1. 拉取并校验公有领域 NASA JPL DE431 星历切片（1800–2200 年，约 29.5 MB）
 python3 scripts/install_de431_bsp.py
 
-# 2. 运行纯 Rust 单元测试、集成测试与 C ABI 测试（39/39 通过）
+# 2. 运行纯 Rust 单元测试、集成测试与 C ABI 测试（59/59 通过）
 cargo test --locked
 
 # 3. 核验默认核心库、移动端 FFI 与桥接层依赖树不含 swe-sys
@@ -104,6 +104,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 - **线程安全**：`jhora-core` 通过 `ENGINE_LOCK` 串行保护排盘管线中的全局星历状态，多线程并发调用不同配置、岁差覆盖或兼容模式时互不串扰。
 - **自定义 INI**：需要加载外部 JHora 偏好文件时，调用 `jhora_core::generate_chart(&birth, Some(Path::new("path/to/jhora.ini")))` 或向 `generate_chart_with_ini_str` 传入内存 INI 文本。
+- **扩展本命分析与过运查询**。在 `chart["vedic"]` 下读取 `bhava_houses`、`planet_motions`、`graha_drishti`、`combustion`、`planetary_war`、`planetary_war_jhora`、`dignity`、`vargottama`、`karakamsha`。开启 `include_extended_metrics` 后还会输出 `vimsottari_pd` 和 `extended_dasa` 下的 `chara`、`chara_kn_rao`。过运查询调用 `jhora_core::compute_transit_report_with_ini_str(&query, None)`。
 
 ### 2. 跨端 C ABI（`ffi-mobile`）
 
@@ -129,7 +130,7 @@ char *resp = jhora_ffi_generate_chart_with_ini_json(
 jhora_ffi_free_string(resp);
 ```
 
-导出 C 符号：`jhora_ffi_core_version`、`jhora_ffi_swisseph_version`、`jhora_ffi_set_bsp_path`、`jhora_ffi_set_ephe_path`、`jhora_ffi_generate_chart_json`、`jhora_ffi_generate_chart_with_ini_json` 与 `jhora_ffi_free_string`。
+导出 C 符号：`jhora_ffi_core_version`、`jhora_ffi_swisseph_version`、`jhora_ffi_set_bsp_path`、`jhora_ffi_set_ephe_path`、`jhora_ffi_generate_chart_json`、`jhora_ffi_generate_chart_with_ini_json`、`jhora_ffi_compute_transit_json`、`jhora_ffi_compute_transit_with_ini_json` 与 `jhora_ffi_free_string`。
 
 ## 后端与星历
 
@@ -170,7 +171,7 @@ Workspace 各核心 crate 统一支持 `backend-open`（默认）与 `backend-sw
 | --- | --- | --- |
 | [`ephemeris`](crates/ephemeris/src/lib.rs) | 核心星历引擎 | 线程安全星历引擎，提供 24 个 Swiss Ephemeris 兼容接口（含 `get_ayanamsa_ex`）及 Rust 辅助函数（`set_bsp_path`、`active_bsp_path`、`validate_required_de431_files`） |
 | [`vedic-primitives`](crates/vedic-primitives/src/lib.rs) | 占星基础原语 | 洁净室印度占星原语库，8 个子模块替代 `PyJHora` |
-| [`jhora-core`](crates/jhora-core/src/lib.rs) | 排盘主引擎 | 完整复刻 [`jhora_replication`](https://github.com/chuansongshen/jhora_replication) 全部 11 个排盘模块与后处理管线，JSON 输出结构与上游完全对齐 |
+| [`jhora-core`](crates/jhora-core/src/lib.rs) | 排盘主引擎 | 完整复刻 [`jhora_replication`](https://github.com/chuansongshen/jhora_replication) 全部 11 个排盘模块与后处理管线（JSON 输出与上游对齐），并增量提供本命扩展分析、Vimshottari PD、Chara Dasha 与行星过运模块 |
 | [`ffi-mobile`](crates/ffi-mobile/src/lib.rs) | 跨端 C ABI | 带 `catch_unwind` 防护的跨端 C ABI / JSON 导出层（`rlib` / `staticlib` / `cdylib`）与 [`jhora_ffi.h`](crates/ffi-mobile/include/jhora_ffi.h) |
 | [`jhora-py-bridge`](crates/py-bridge/src/lib.rs) | 可选验证桥接 | PyO3 扩展，向 Python 暴露 `ephemeris`、`vedic-primitives` 与 `jhora-core` 完整接口 |
 | [`swe-sys`](crates/swe-sys/src/lib.rs) | 可选参考绑定 | Swiss Ephemeris 2.10.03 C 库原始 FFI 绑定，默认构建不包含此包 |
@@ -186,7 +187,13 @@ Workspace 各核心 crate 统一支持 `backend-open`（默认）与 `backend-sw
 - **`varga`**：23 套标准分盘（D2–D150）与 INI 变体映射、Chandra Kala Nadi 非等分 D150 专表（150 项精确有理数分界与 A/B 组规则）、四套 Vimsopaka 与有利分盘计数。
 - **`aux_markers`**：度数法与星座法 Bhava Arudha（AL、A2–A11、UL，含宫中点例外与共同宫主比较）及 SL、BB、PP。
 - **`bala`**：七曜 Shadbala 六分项修正、Ishta/Kashta Phala、Ashtakavarga Pinda（含 Trikona/Ekadhipatya 削减）与 12 宫 Bhava Bala。
-- **`dasa_ext`**：Vimsottari（含秒级主期与恒星太阳年校准）、Ashtottari 及 10 套扩展大运（Lagna Kendradi、Drig、Shoola、Niryana Shoola、Yogini、Vimsottari Tribhagi、Moola、Kalachakra、Narayana、Sudasa）与真太阳回归求根时钟。
+- **`dasa_ext`**：Vimsottari（含秒级主期、恒星太阳年校准及三级运期）、Ashtottari 及扩展大运（Lagna Kendradi、Drig、Shoola、Niryana Shoola、Yogini、Vimsottari Tribhagi、Moola、Kalachakra、Narayana、Sudasa，以及两种 D1 Chara Dasha）与真太阳回归求根时钟。
+  - `vimsottari_pd` 包含 729 段。主运、子运和三级运期共用当地时间边界，日期从舍入后的时刻提取。
+  - `chara` 对应 Parasara 两轮 24 段主运、288 段子运。第二轮各星座年数与第一轮互补至 12 年，保留零年主运。`CharaDasaExaltationException` 控制旺落修正。`chara_kn_rao` 为一轮 12 段主运、144 段子运，不应用该修正。
+- **`analysis`** 提供等宫实际落宫、顺逆行与速度、整宫照射与九曜连续照射强度、D1 九档与分盘六档尊贵度、Vargottama 和 Karakamsha。
+  - `combustion` 中的 `is_combust` 使用分星顺逆行阈值。`is_combust_jhora` 对应原版五星表，日距小于 6°，启用 `CombustionSpecialRuleVenusMercury` 时豁免逆行水星和顺行金星。
+  - `planetary_war` 列出五星逐对明细。默认在 1° 内按最短角距取黄经前方者胜，近乎同度时用六力破平。`planetary_war_jhora` 汇总九曜各自的 `wins` 和 `loses`，同一颗星可以两项都为真。
+- **`transit`**：单时刻过运盘（`snapshot`）、自适应步长+二分求根的精确换座时间（`ingresses`，含逆行反复跨座）、Sade Sati（星座版与 `±45°` 弧度版）及木土双过运精确交集窗口（`double_transit`）。
 - **`postprocess` / `engine`**：与 Python `generate_chart` 逐字段对齐的 JSON 输出与后处理标志管线。
 
 </details>
@@ -236,7 +243,8 @@ Workspace 各核心 crate 统一支持 `backend-open`（默认）与 `backend-sw
 
 ### 4. 自动化测试通过率汇总
 
-- **本仓库 Rust 原生测试套件**：默认 `backend-open` 下 **39/39** 通过；仅启用 `--no-default-features --features backend-swe` 下 **34/34** 通过；双后端 `--features backend-swe` 下 **41/41** 通过。
+- **本仓库 Rust 原生测试套件**：默认 `backend-open` 下 **59/59** 通过；仅启用 `--no-default-features --features backend-swe` 下 **54/54** 通过；双后端 `--features backend-swe` 下 **61/61** 通过。
+  - [扩展算法专项测试](crates/jhora-core/tests/extended_algorithms.rs) 15 项通过。逆行标记核对 97 份原版文本、873 条九曜记录。另使用 [JHora 8 专表样本](crates/jhora-core/tests/fixtures/jhora8) 核对 D1 照射、燃烧、战争、两种 Chara、三级运期及选定换座时刻。
 - **上游 [`jhora_replication`](https://github.com/chuansongshen/jhora_replication) 测试套件（经 PyO3 桥接运行）**：
   - 正式验收与精度回归：**3,469/3,469** 通过（`backend-open` 与 `backend-swe` 均全通过）。
   - 全量 Python 测试套件：Python 原实现 **3,860/3,860** 通过，Rust 两后端各 **3,859/3,860** 通过；唯一失败的 `test_arudha_node_flags_are_forwarded_from_config` 仅因测试通过 monkeypatch 拦截 Python 内部辅助函数所致（Rust 整盘排盘不经过该函数，`NodesInArudhas` / `HousesFromNodesReversed` 对 `A6`、`A3` 的实际切换结果已在 [`integration_cases.rs`](crates/jhora-core/tests/integration_cases.rs) 直接验证）。
@@ -246,7 +254,8 @@ Workspace 各核心 crate 统一支持 `backend-open`（默认）与 `backend-sw
 
 - **移动端 SDK 打包待在目标机构建**：`ffi-mobile` 已提供可直接链接的 C ABI（`staticlib` / `cdylib`）与 [`jhora_ffi.h`](crates/ffi-mobile/include/jhora_ffi.h)，Android `.aar`/Kotlin、iOS `XCFramework`/Swift 与鸿蒙 `.har`/ArkTS NAPI 的交叉编译打包与真机验证需在具备相应 SDK 的构建机上执行。
 - **适用范围**：上述 JHora 8 复刻精度结论针对 `JHORA_8` 与锁定 DE431。分段参数适用年份为 `1800–2399`；超出该范围或裁剪文件边缘不足一整段时，引擎按原始 SPK 记录求值而不向外推算，此情形及 `MODERN` 模式未验证是否保持同等显示精度。非 Vimsottari 大运及子期仅验证到日期。
-- **默认星历窗口与天体范围**：`de431_1800_2200.bsp` 覆盖 1800–2200 年印度占星必需的 8 个天体段，不含天王星、海王星与冥王星。
+- **默认星历窗口与天体范围**：`de431_1800_2200.bsp` 覆盖 1800–2200 年印度占星必需的 8 个天体段，不含天王星、海王星与冥王星；行星过运、换座与 Sade Sati 查询区间受当前 `.bsp` 时间范围约束。
+- **扩展算法的核对范围**。D1 Chara 核对主运起日、年数和已展开的子运，Vimsottari 三级运期抽查 27 段，起止日期一致，时刻最多相差 1 秒。原版战争表只提供逐星胜负。六力破平、尊贵度分档、双过运与 Sade Sati 区间通过规则或星历反算检验，仍缺少相应的原版专项对照。
 
 ## 验证
 
@@ -294,7 +303,7 @@ python3 scripts/run_python_tests_on_rust.py --compat-only -q -ra "$JHORA_PYTHON_
 | 配置、星表与样本 | [默认配置](config/jhora.ini) · [自定义星表](data/sefstars.txt) · [103 组 JHora 8.0 导出样本](cases/)（`case1`–`20`、`待验收/` 27 组、`第二轮/` 与 `第三轮/` 56 组）· [第二轮录入表](docs/JHora第二轮录入表.csv) · [第三轮录入表](docs/JHora第三轮录入表.csv) |
 | 纯 Rust 星历 (`ephemeris`) | [lib.rs](crates/ephemeris/src/lib.rs) · [spk.rs](crates/ephemeris/src/open/spk.rs) · [jhora8.rs](crates/ephemeris/src/open/spk/jhora8.rs) · [precession.rs](crates/ephemeris/src/open/precession.rs) · [nutation.rs](crates/ephemeris/src/open/nutation.rs) · [deltat.rs](crates/ephemeris/src/open/deltat.rs) · [stars.rs](crates/ephemeris/src/open/stars.rs) · [engine.rs](crates/ephemeris/src/open/engine.rs) · [golden_vs_swe.rs](crates/ephemeris/tests/golden_vs_swe.rs) · [jhora8_vs_swe.rs](crates/ephemeris/tests/jhora8_vs_swe.rs) |
 | 占星原语 (`vedic-primitives`) | [lib.rs](crates/vedic-primitives/src/lib.rs) · [drik.rs](crates/vedic-primitives/src/drik.rs) · [charts.rs](crates/vedic-primitives/src/charts.rs) · [house.rs](crates/vedic-primitives/src/house.rs) · [ashtakavarga.rs](crates/vedic-primitives/src/ashtakavarga.rs) · [strength.rs](crates/vedic-primitives/src/strength.rs) · [dasha.rs](crates/vedic-primitives/src/dasha.rs) |
-| 排盘核心 (`jhora-core`) | [lib.rs](crates/jhora-core/src/lib.rs) · [engine.rs](crates/jhora-core/src/engine.rs) · [config.rs](crates/jhora-core/src/config.rs) · [datetime.rs](crates/jhora-core/src/datetime.rs) · [ephemeris_compat.rs](crates/jhora-core/src/ephemeris_compat.rs) · [varga.rs](crates/jhora-core/src/varga.rs) · [bala.rs](crates/jhora-core/src/bala.rs) · [dasa_ext.rs](crates/jhora-core/src/dasa_ext.rs) · [planet_states.rs](crates/jhora-core/src/planet_states.rs) · [aux_markers.rs](crates/jhora-core/src/aux_markers.rs) · [panchanga.rs](crates/jhora-core/src/panchanga.rs) · [postprocess.rs](crates/jhora-core/src/postprocess.rs) · [integration_cases.rs](crates/jhora-core/tests/integration_cases.rs) |
+| 排盘核心 (`jhora-core`) | [lib.rs](crates/jhora-core/src/lib.rs) · [engine.rs](crates/jhora-core/src/engine.rs) · [config.rs](crates/jhora-core/src/config.rs) · [datetime.rs](crates/jhora-core/src/datetime.rs) · [ephemeris_compat.rs](crates/jhora-core/src/ephemeris_compat.rs) · [varga.rs](crates/jhora-core/src/varga.rs) · [bala.rs](crates/jhora-core/src/bala.rs) · [dasa_ext.rs](crates/jhora-core/src/dasa_ext.rs) · [planet_states.rs](crates/jhora-core/src/planet_states.rs) · [aux_markers.rs](crates/jhora-core/src/aux_markers.rs) · [panchanga.rs](crates/jhora-core/src/panchanga.rs) · [analysis.rs](crates/jhora-core/src/analysis.rs) · [transit.rs](crates/jhora-core/src/transit.rs) · [postprocess.rs](crates/jhora-core/src/postprocess.rs) · [integration_cases.rs](crates/jhora-core/tests/integration_cases.rs) · [extended_algorithms.rs](crates/jhora-core/tests/extended_algorithms.rs) |
 | 跨端 FFI 与桥接 | [ffi-mobile](crates/ffi-mobile/src/lib.rs) · [jhora_ffi.h](crates/ffi-mobile/include/jhora_ffi.h) · [py-bridge](crates/py-bridge/src/lib.rs) · [jhora_rust_compat](python/jhora_rust_compat/__init__.py) · [swe-sys](crates/swe-sys/src/lib.rs) |
 | 数据与构建脚本 | [install_de431_bsp.py](scripts/install_de431_bsp.py) · [install_swisseph_src.py](scripts/install_swisseph_src.py) · [build_py_bridge.py](scripts/build_py_bridge.py) · [run_python_tests_on_rust.py](scripts/run_python_tests_on_rust.py) |
 

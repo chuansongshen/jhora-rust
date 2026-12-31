@@ -9,9 +9,10 @@
 //! - `varga`：23 套分盘、Chandra Kala Nadi 非等分 D150 与 Vimsopaka；
 //! - `aux_markers`：AL、A2–A11、UL、SL、BB、PP；
 //! - `bala`：Shadbala（含六分项与 Phala）、Pinda 与 Bhava Bala；
-//! - `dasa_ext`：Vimsottari（含秒级主期）、Ashtottari 与 10 套扩展大运；
+//! - `dasa_ext`：Vimsottari（含三级运期）、Ashtottari、两种 D1 Chara 与其他扩展大运；
 //! - `postprocess` 与 `engine`：线程安全统一排盘入口 `generate_chart`。
 
+pub mod analysis;
 pub mod aux_markers;
 pub mod bala;
 pub mod config;
@@ -23,12 +24,17 @@ pub mod error;
 pub mod panchanga;
 pub mod planet_states;
 pub mod postprocess;
+pub mod transit;
 pub mod varga;
 
 pub use config::{load_config, parse_config_str, ConfigResult, DEFAULT_JHORA_INI};
 pub use datetime::{validate_birth_data, BirthData, FlexBool, TimezoneSpec, ValidatedBirth};
 pub use engine::{generate_chart, generate_chart_with_config, generate_chart_with_ini_str};
 pub use error::{CoreError, Result};
+pub use transit::{
+    compute_transit_report, compute_transit_report_with_config,
+    compute_transit_report_with_ini_str, TransitQuery, TransitReport,
+};
 
 pub fn core_version() -> &'static str {
     env!("CARGO_PKG_VERSION")

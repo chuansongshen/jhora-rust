@@ -128,6 +128,27 @@ pub fn sidereal_longitude(jd_utc: f64, swe_planet: i32) -> ephemeris::Result<f64
     Ok(xx[0].rem_euclid(360.0))
 }
 
+/// 计算指定 UTC 儒略日下某 Swiss Ephemeris 天体的完整恒星状态：
+/// `[longitude_deg, latitude_deg, distance_au, speed_lon_deg_per_day, speed_lat_deg_per_day, speed_dist_au_per_day]`。
+pub fn sidereal_state(jd_utc: f64, swe_planet: i32) -> ephemeris::Result<[f64; 6]> {
+    let flags = planet_flags() | ffi::SEFLG_SPEED;
+    if swe_planet == -10 {
+        let node_id = if is_true_nodes() {
+            ffi::SE_TRUE_NODE
+        } else {
+            ffi::SE_MEAN_NODE
+        };
+        let (mut xx, _) = ephemeris::calc_ut(jd_utc, node_id, flags)?;
+        xx[0] = (xx[0] + 180.0).rem_euclid(360.0);
+        xx[1] = -xx[1];
+        xx[4] = -xx[4];
+        return Ok(xx);
+    }
+    let (mut xx, _) = ephemeris::calc_ut(jd_utc, swe_planet, flags)?;
+    xx[0] = xx[0].rem_euclid(360.0);
+    Ok(xx)
+}
+
 /// 计算给定当地 JD 对应公历日的印度式日出（太阳中心、无折射、地心无黄纬）。
 ///
 /// 返回 `(local_hours, "HH:MM:SS", local_sunrise_jd_rounded_to_sec)`。

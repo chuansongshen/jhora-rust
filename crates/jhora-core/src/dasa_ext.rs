@@ -1,4 +1,4 @@
-//! 12 套大运系统（Vimsottari、Ashtottari 及 10 套扩展大运）与太阳回归高精度交运时钟。
+//! 大运系统（含 Vimsottari 三级运期和两种 D1 Chara）与太阳回归交运时钟。
 
 use std::collections::BTreeMap;
 
@@ -56,6 +56,29 @@ pub struct VimsottariMahaRow {
     pub maha: String,
     pub start: String,
     pub end: String,
+}
+
+/// Vimsottari 第三级运期（Pratyantardasha / PD）记录。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VimsottariPdRow {
+    pub maha: String,
+    pub antara: String,
+    pub pratyantara: String,
+    pub start: String,
+    pub end: String,
+    pub start_timestamp: String,
+    pub end_timestamp: String,
+    pub duration_years: f64,
+    pub duration_days: f64,
+}
+
+/// Chara Dasha 计算流派。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CharaDashaMode {
+    /// Parasara / JHora 默认派（按配置 `CharaDasaExaltationException` 决定是否应用旺+1/落-1调整）。
+    Parasara,
+    /// K.N. Rao 派（保留双守护星比较，不做旺/落 ±1 调整）。
+    KnRao,
 }
 
 /// 太阳回归或定长年换算策略。
@@ -356,6 +379,17 @@ pub fn lunar_periods(
     timezone: f64,
     settings: &DashaYearSettings,
 ) -> Result<(Vec<DashaRow>, Vec<VimsottariMahaRow>)> {
+    if system == "vimsottari" {
+        let periods = vimsottari_periods(
+            moon,
+            jhora_year_definition,
+            origin_jd,
+            timezone,
+            settings,
+            false,
+        )?;
+        return Ok((periods.antara, periods.maha));
+    }
     let moon_norm = moon.rem_euclid(360.0);
     let mansion = moon_norm * 27.0 / 360.0;
     let (cycle, weights, first, fraction, repeats, divisor): (Vec<usize>, Vec<f64>, usize, f64, usize, f64) =
@@ -381,12 +415,14 @@ pub fn lunar_periods(
                 let first = ((mansion.floor() as usize) + 3) % cycle.len();
                 (cycle, weights, first, mansion.rem_euclid(1.0), 3, 1.0)
             }
-            "vimsottari" | "vimsottari_tribhagi" => {
-                let cycle = vec![8, 5, 0, 1, 2, 7, 4, 6, 3];
-                let weights = vec![6.0, 10.0, 7.0, 17.0, 16.0, 20.0, 19.0, 18.0, 7.0];
+            "vimsottari_tribhagi" => {
+                let cycle = VIMSOTTARI_YEARS.map(|(planet, _)| planet).to_vec();
+                let mut weights = vec![0.0; cycle.len()];
+                for (planet, years) in VIMSOTTARI_YEARS {
+                    weights[planet] = f64::from(years);
+                }
                 let first = (mansion.floor() as usize) % cycle.len();
-                let rep = if system == "vimsottari_tribhagi" { 3 } else { 1 };
-                (cycle, weights, first, mansion.rem_euclid(1.0), rep, rep as f64)
+                (cycle, weights, first, mansion.rem_euclid(1.0), 3, 3.0)
             }
             _ => return Err(CoreError::Validation(format!("未知月宿大运 {system}"))),
         };
@@ -407,12 +443,8 @@ pub fn lunar_periods(
         .collect();
 
     let years: Vec<f64> = weights.iter().map(|&w| w / divisor).collect();
-    let mut offset = -fraction * years[order[0]];
-    #[cfg(feature = "backend-open")]
-    if system == "vimsottari" {
-        settings.check_solar_span(origin_jd, timezone, offset, offset + years.iter().sum::<f64>())?;
-    }
-    let mut rows = weighted_periods(
+    let offset = -fraction * years[order[0]];
+    let rows = weighted_periods(
         &order,
         &years,
         &children,
@@ -425,44 +457,238 @@ pub fn lunar_periods(
         settings,
     )?;
 
-    let mut maha = Vec::new();
-    if system == "vimsottari" {
-        let make_ts = |years_from_birth: f64| -> Result<String> {
-            let mut jd = settings.advance_years(origin_jd, years_from_birth, timezone)?;
-            if jhora_year_definition == Some(3) && years_from_birth != 0.0 {
-                let seconds = if years_from_birth < 0.0 { 0.14 } else { 0.68 };
-                jd += seconds / 86400.0;
-            }
-            let period_boundary = !matches!(jhora_year_definition, Some(3) | Some(7));
-            local_timestamp(jd, period_boundary)
-        };
+    Ok((rows, Vec::new()))
+}
 
-        let mut start = make_ts(offset)?;
-        for (i, &lord) in order.iter().enumerate() {
-            rows[i * cycle.len()].start = start[..10].to_string();
-            offset += years[lord];
-            let end = make_ts(offset)?;
-            maha.push(VimsottariMahaRow {
-                maha: PLANET_ABBR[lord].to_string(),
-                start: start.clone(),
-                end: end.clone(),
-            });
-            start = end;
+pub(crate) struct VimsottariPeriods {
+    pub maha: Vec<VimsottariMahaRow>,
+    pub antara: Vec<DashaRow>,
+    pub pd: Vec<VimsottariPdRow>,
+}
+
+/// 主运、子运和三级运共用同一条当地时间轴。用 1/120² 年作整数单位，
+/// 避免逐段累加小数年后，在午夜或半秒边界将同一时刻舍入到不同日期。
+pub(crate) fn vimsottari_periods(
+    moon: f64,
+    jhora_year_definition: Option<i32>,
+    origin_jd: f64,
+    timezone: f64,
+    settings: &DashaYearSettings,
+    include_pd: bool,
+) -> Result<VimsottariPeriods> {
+    const CYCLE: u32 = 120;
+    const UNITS_PER_YEAR: u32 = CYCLE * CYCLE;
+    let mansion = moon.rem_euclid(360.0) * 27.0 / 360.0;
+    let mut order = VIMSOTTARI_YEARS;
+    order.rotate_left(mansion.floor() as usize % VIMSOTTARI_YEARS.len());
+    let offset = -mansion.fract() * f64::from(order[0].1);
+    #[cfg(feature = "backend-open")]
+    settings.check_solar_span(origin_jd, timezone, offset, offset + f64::from(CYCLE))?;
+
+    let boundary = |units: u32| -> Result<(f64, String)> {
+        let years = offset + f64::from(units) / f64::from(UNITS_PER_YEAR);
+        let mut jd = settings.advance_years(origin_jd, years, timezone)?;
+        if jhora_year_definition == Some(3) && years != 0.0 {
+            let seconds = if years < 0.0 { 0.14 } else { 0.68 };
+            jd += seconds / 86400.0;
         }
-    }
+        let round_up = !matches!(jhora_year_definition, Some(3) | Some(7));
+        Ok((jd, local_timestamp(jd, round_up)?))
+    };
 
-    Ok((rows, maha))
+    let mut maha = Vec::with_capacity(9);
+    let mut antara = Vec::with_capacity(81);
+    let mut pd = Vec::with_capacity(if include_pd { 729 } else { 0 });
+    let date = |ts: &str| ts.split_once('T').map_or(ts, |(date, _)| date).to_string();
+    let mut elapsed = 0;
+    let (mut jd, mut timestamp) = boundary(elapsed)?;
+    for (i, &(m, m_years)) in order.iter().enumerate() {
+        let maha_start = timestamp.clone();
+        for j in 0..order.len() {
+            let (a, a_years) = order[(i + j) % order.len()];
+            let weight = m_years * a_years;
+            antara.push(DashaRow {
+                maha: PLANET_ABBR[m].to_string(),
+                antara: PLANET_ABBR[a].to_string(),
+                start: date(&timestamp),
+                duration_years: f64::from(weight) / f64::from(CYCLE),
+                maha_pada: None,
+                antara_pada: None,
+            });
+            if include_pd {
+                for k in 0..order.len() {
+                    let (p, p_years) = order[(i + j + k) % order.len()];
+                    let units = weight * p_years;
+                    elapsed += units;
+                    let (next_jd, next_timestamp) = boundary(elapsed)?;
+                    pd.push(VimsottariPdRow {
+                        maha: PLANET_ABBR[m].to_string(),
+                        antara: PLANET_ABBR[a].to_string(),
+                        pratyantara: PLANET_ABBR[p].to_string(),
+                        start: date(&timestamp),
+                        end: date(&next_timestamp),
+                        start_timestamp: timestamp,
+                        end_timestamp: next_timestamp.clone(),
+                        duration_years: f64::from(units) / f64::from(UNITS_PER_YEAR),
+                        duration_days: next_jd - jd,
+                    });
+                    (jd, timestamp) = (next_jd, next_timestamp);
+                }
+            } else {
+                elapsed += weight * CYCLE;
+                (jd, timestamp) = boundary(elapsed)?;
+            }
+        }
+        maha.push(VimsottariMahaRow {
+            maha: PLANET_ABBR[m].to_string(),
+            start: maha_start,
+            end: timestamp.clone(),
+        });
+    }
+    Ok(VimsottariPeriods { maha, antara, pd })
+}
+
+/// 计算 Vimsottari 第三级运期（Pratyantardasha，共 729 段）。
+pub fn vimsottari_pratyantardasa(
+    moon: f64,
+    jhora_year_definition: Option<i32>,
+    origin_jd: f64,
+    timezone: f64,
+    settings: &DashaYearSettings,
+) -> Result<Vec<VimsottariPdRow>> {
+    let periods = vimsottari_periods(
+        moon,
+        jhora_year_definition,
+        origin_jd,
+        timezone,
+        settings,
+        true,
+    )?;
+    Ok(periods.pd)
+}
+
+/// Chara Dasha 单宫大运年限（支持是否启用旺+1/落-1例外）。
+pub fn chara_duration_for_owner(
+    sign: usize,
+    owner: usize,
+    positions: &[BodyPosition],
+    exaltation_exception: bool,
+) -> f64 {
+    if exaltation_exception {
+        narayana_duration_for_owner(sign, owner, positions)
+    } else {
+        years_to_owner(sign, positions[owner + 1].sign) as f64
+    }
+}
+
+// 天蝎和水瓶的两个共主中，先取在本宫之外、同宫行星更多的一方。
+// 同数时，Parasara 按活动、固定、双体的顺序，再比较给出的年数。
+// K.N. Rao 则比较宫内度数，包括交点在内都按原始度数比较。
+fn chara_owner(sign: usize, mode: CharaDashaMode, positions: &[BodyPosition]) -> usize {
+    let primary = HOUSE_OWNERS[sign];
+    let node = match sign {
+        SCORPIO => KETU_ID,
+        AQUARIUS => RAHU_ID,
+        _ => return primary,
+    };
+    let a = positions[primary + 1];
+    let b = positions[node + 1];
+    if a.sign == b.sign || b.sign == sign {
+        return primary;
+    }
+    if a.sign == sign {
+        return node;
+    }
+    let count = |s| positions[1..=9].iter().filter(|p| p.sign == s).count();
+    let rank = count(a.sign).cmp(&count(b.sign)).then_with(|| match mode {
+        CharaDashaMode::Parasara => {
+            let modality = |s| {
+                if MOVABLE_SIGNS.contains(&s) {
+                    2
+                } else if FIXED_SIGNS.contains(&s) {
+                    1
+                } else {
+                    0
+                }
+            };
+            modality(a.sign).cmp(&modality(b.sign)).then_with(|| {
+                let years = |owner| chara_duration_for_owner(sign, owner, positions, false);
+                years(primary).total_cmp(&years(node))
+            })
+        }
+        CharaDashaMode::KnRao => a.degree.total_cmp(&b.degree),
+    });
+    if rank.is_lt() {
+        node
+    } else {
+        primary
+    }
+}
+
+/// JHora 8 的 D1 Chara 从上升星座起运。Parasara 两轮共 24 主期，
+/// K.N. Rao 一轮 12 主期。每主期保留 12 个子期，包括原表中的零年主期。
+pub fn chara_periods(
+    positions: &[BodyPosition],
+    mode: CharaDashaMode,
+    exaltation_exception: bool,
+    origin_jd: f64,
+    timezone: f64,
+    settings: &DashaYearSettings,
+) -> Result<Vec<DashaRow>> {
+    if positions.len() < 10 || positions[..10].iter().any(|p| p.sign >= 12) {
+        return Err(CoreError::Validation(
+            "Chara Dasha 需要上升点及九曜的有效星座".into(),
+        ));
+    }
+    let step = |sign: usize| {
+        if EVEN_FOOTED_SIGNS.contains(&((sign + 8) % 12)) {
+            11
+        } else {
+            1
+        }
+    };
+    let asc = positions[0].sign;
+    let order: [usize; 12] = std::array::from_fn(|i| (asc + step(asc) * i) % 12);
+    let apply_ex = mode == CharaDashaMode::Parasara && exaltation_exception;
+    let years: [f64; 12] = std::array::from_fn(|sign| {
+        let owner = chara_owner(sign, mode, positions);
+        chara_duration_for_owner(sign, owner, positions, apply_ex)
+    });
+    let children: Vec<Vec<usize>> = order
+        .iter()
+        .map(|&parent| match mode {
+            CharaDashaMode::Parasara => drig_antara_order(parent, positions),
+            CharaDashaMode::KnRao => (1..=12).map(|i| (parent + step(parent) * i) % 12).collect(),
+        })
+        .collect();
+    let round = |durations: &[f64], offset| {
+        weighted_periods(
+            &order, durations, &children, None, &SIGN_ABBR, offset, 1.0, origin_jd, timezone,
+            settings,
+        )
+    };
+    let mut rows = round(&years, 0.0)?;
+    if mode == CharaDashaMode::Parasara {
+        let remaining = years.map(|y| 12.0 - y);
+        rows.extend(round(&remaining, years.iter().sum())?);
+    }
+    Ok(rows)
+}
+
+fn years_to_owner(sign: usize, owner_house: usize) -> usize {
+    if owner_house == sign {
+        12
+    } else if EVEN_FOOTED_SIGNS.contains(&sign) {
+        count_rasis(owner_house, sign) - 1
+    } else {
+        count_rasis(sign, owner_house) - 1
+    }
 }
 
 fn narayana_duration_for_owner(sign: usize, owner: usize, positions: &[BodyPosition]) -> f64 {
     let owner_house = positions[owner + 1].sign;
-    let raw = if EVEN_FOOTED_SIGNS.contains(&sign) {
-        count_rasis(owner_house, sign) - 1
-    } else {
-        count_rasis(sign, owner_house) - 1
-    };
-    let owner_in_sign = raw == 0;
-    let mut duration = if owner_in_sign { 12isize } else { raw as isize };
+    let owner_in_sign = sign == owner_house;
+    let mut duration = years_to_owner(sign, owner_house) as isize;
 
     if owner <= SATURN_ID {
         let dig = HOUSE_STRENGTHS_OF_PLANETS[owner][owner_house];
@@ -855,6 +1081,25 @@ fn format_vp_rows(
     Ok(formatted)
 }
 
+// Drig 和 Parasara Chara 的子运从本宫与对宫中较强的一方开始。
+// 活动宫逐宫，固定宫隔五宫，双体宫分三组、组内隔三宫。
+fn drig_antara_order(parent: usize, positions: &[BodyPosition]) -> Vec<usize> {
+    let seed = jhora_stronger_opposite_sign(parent, positions);
+    let step = if ODD_SIGNS.contains(&parent) { 1 } else { 11 };
+    (0..12)
+        .map(|i| {
+            let offset = if MOVABLE_SIGNS.contains(&parent) {
+                i
+            } else if FIXED_SIGNS.contains(&parent) {
+                5 * i
+            } else {
+                4 * (i / 4) + 3 * (i % 4)
+            };
+            (seed + step * offset) % 12
+        })
+        .collect()
+}
+
 fn align_drigdasa(rows: &mut [DashaRow], positions: &[BodyPosition]) {
     let mut i = 0;
     while i < rows.len() {
@@ -864,32 +1109,7 @@ fn align_drigdasa(rows: &mut [DashaRow], positions: &[BodyPosition]) {
             end += 1;
         }
         if let Some(parent) = sign_index(&parent_name) {
-            let seed = jhora_stronger_opposite_sign(parent, positions) as isize;
-            let direction: isize = if ODD_SIGNS.contains(&parent) { 1 } else { -1 };
-            let order: Vec<usize> = if MOVABLE_SIGNS.contains(&parent) {
-                (0..12)
-                    .map(|idx| (seed + direction * idx).rem_euclid(12) as usize)
-                    .collect()
-            } else if FIXED_SIGNS.contains(&parent) {
-                let step = 5 * direction;
-                (0..12)
-                    .map(|idx| (seed + step * idx).rem_euclid(12) as usize)
-                    .collect()
-            } else {
-                let step = 3 * direction;
-                let bases = [
-                    seed,
-                    (seed + 4 * direction).rem_euclid(12),
-                    (seed + 8 * direction).rem_euclid(12),
-                ];
-                let mut v = Vec::with_capacity(12);
-                for base in bases {
-                    for idx in 0..4 {
-                        v.push((base + step * idx).rem_euclid(12) as usize);
-                    }
-                }
-                v
-            };
+            let order = drig_antara_order(parent, positions);
             let group = &mut rows[i..end];
             for (row, &sgn) in group.iter_mut().zip(&order) {
                 row.antara = SIGN_ABBR[sgn].to_string();
@@ -999,7 +1219,7 @@ fn maha_sequence(rows: &[DashaRow]) -> Vec<String> {
     seq
 }
 
-/// 计算全部 10 套扩展大运及对应 `*_maha_sequence`，返回可直接序列化的 JSON 映射。
+/// 计算扩展大运及对应 `*_maha_sequence`，返回可直接序列化的 JSON 映射。
 pub fn compute_extended_dasas(
     jd: f64,
     place: &Place,
@@ -1217,6 +1437,26 @@ pub fn compute_extended_dasas(
     rebuild_niryana_shoola(&mut niryana_rows, jd, tz, &positions, settings)
         .map_err(table_error("niryana_shoola"))?;
     tables.insert("niryana_shoola".to_string(), niryana_rows);
+
+    // Chara Dasha（Parasara / JHora 默认配置 + K.N. Rao 变体）
+    let chara_ex = cfg.get_bool_option("CharaDasaExaltationException", true);
+    tables.insert(
+        "chara".to_string(),
+        chara_periods(
+            &positions,
+            CharaDashaMode::Parasara,
+            chara_ex,
+            jd,
+            tz,
+            settings,
+        )
+        .map_err(table_error("chara"))?,
+    );
+    tables.insert(
+        "chara_kn_rao".to_string(),
+        chara_periods(&positions, CharaDashaMode::KnRao, false, jd, tz, settings)
+            .map_err(table_error("chara_kn_rao"))?,
+    );
 
     let mut out = BTreeMap::new();
     for (key, rows) in tables {
